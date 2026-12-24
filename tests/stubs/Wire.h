@@ -2,7 +2,7 @@
 struct I2C {
     uint8_t data[17];
     int len=0,blocks=0;
-    void begin(int x,int y,int speed){assert(x==21 && y==22 && speed==100000);}
+    void begin(int x,int y){assert(x==13 && y==14);}
     void setTimeOut(int){}
     void beginTransmission(int addr){assert(addr==0x40);len=0;}
     void write(uint8_t v){assert(len<17);data[len++]=v;}

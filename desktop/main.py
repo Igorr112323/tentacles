@@ -81,6 +81,51 @@ def controls(w, h):
     return [pg.Rect(w//2-159, h//2-76+i*84, 318, 68) for i in range(2)]
 
 
+def test_button(size):
+    return pg.Rect(size[0]-224, size[1]-70, 200, 46)
+
+
+def joystick(size):
+    return (size[0]-124, size[1]-197), 68
+
+
+def pointer_target(pos, size):
+    (cx,cy), radius = joystick(size)
+    x,y = pos[0]-cx, cy-pos[1]
+    d = max(radius,math.hypot(x,y))
+    return x/d, y/d
+
+
+def draw_test(screen, packet, testing, aim):
+    size = screen.get_size()
+    button = test_button(size)
+    if packet.protocol != 'T2':
+        label(screen,'Для теста обновите прошивку',15,(255,189,116),(size[0]-150,size[1]-44))
+        return
+    if testing:
+        (x,y), radius = joystick(size)
+        panel = pg.Rect(button.left-10,y-122,220,button.bottom-y+132)
+        pg.draw.rect(screen,(15,30,43),panel,border_radius=22)
+        pg.draw.rect(screen,(46,72,87),panel,1,border_radius=22)
+        label(screen,'Тяните точку мышью',16,TEXT,(x,y-98))
+        pg.draw.circle(screen,(8,21,32),(x,y),radius)
+        pg.draw.circle(screen,(54,91,103),(x,y),radius,2)
+        for dx,dy in [(0,1),(1,0)]:
+            pg.draw.line(screen,(41,67,81),(x-dx*radius,y-dy*radius),(x+dx*radius,y+dy*radius))
+        tx,ty = aim or (0,0)
+        target=(x+round(tx*radius),y-round(ty*radius))
+        pg.draw.line(screen,MINT,(x,y),target,2)
+        pg.draw.circle(screen,MINT,target,12)
+        pg.draw.circle(screen,(9,50,51),target,5)
+        # The four numbers are the board's commands, in channel order.
+        label(screen,'   '.join(f'{a:.0f}°' for a in packet.angles),15,TEXT,(x,y+96))
+    elif packet.status=='W':
+        label(screen,'Ожидание джойстика',14,(163,191,200),(button.centerx,button.top-21))
+    pg.draw.rect(screen,(36,60,73) if testing else MINT,button,border_radius=14)
+    label(screen,'Завершить тест' if testing else 'Тест на плате',17,
+          TEXT if testing else (6,38,43),button.center)
+
+
 def landing(screen, background, message, focus):
     screen.blit(background, (0,0))
     w,h = screen.get_size()
@@ -115,11 +160,12 @@ class Scene:
         self.depth = (ct.c_float*(self.w*self.h))()
         self.cache = None
 
-    def draw(self,screen,bx,by,guide,az,el,zoom):
+    def draw(self,screen,bx,by,guide,az,el,zoom,testing=False):
         w,h = self.w,self.h
-        scale = min(h/820,w/870)*zoom
-        cx,cy = w*.5,h*.836
-        key = (el,zoom,az)
+        usable = w - 250*self.ss if testing else w
+        scale = min(h/820,usable/(540 if testing else 870))*zoom
+        cx,cy = usable*.5,h*.836
+        key = (el,zoom,az,testing)
         if self.cache != key:
             self.bg = backdrop(w,h)
             sy = cy+36*math.cos(el)*scale
@@ -170,6 +216,10 @@ def main():
     clock=pg.time.Clock()
     mode='home'
     connection=scene=None
+    packet=None
+    testing=False
+    aim=None
+    last_packet=0
     focus=None
     size=None
     message=''
@@ -188,6 +238,9 @@ def main():
                 assert mode=='home'
                 break
         if size!=screen.get_size():
+            if aim is not None:
+                connection.control.release()
+                aim=None
             size=screen.get_size()
             if min(size)<360:
                 screen=pg.display.set_mode(tuple(max(360,x) for x in size),pg.RESIZABLE)
@@ -198,6 +251,11 @@ def main():
         for event in pg.event.get():
             if event.type==pg.QUIT:
                 running=False
+            if event.type in (pg.WINDOWFOCUSLOST,pg.WINDOWMINIMIZED,pg.WINDOWLEAVE,pg.QUIT) or (
+                    event.type==pg.MOUSEBUTTONUP and event.button==1):
+                if aim is not None:
+                    connection.control.release()
+                    aim=None
             if event.type in (pg.WINDOWFOCUSGAINED, pg.WINDOWRESTORED):
                 style_title_bar()
             home=mode=='home'
@@ -207,6 +265,7 @@ def main():
                 if connection:
                     connection.close()
                     connection=None
+                testing,aim,packet=False,None,None
                 mode,message='home',''
                 continue
             if home:
@@ -225,6 +284,18 @@ def main():
                     message=''
                     az,el,zoom=.48,.31,1
             else:
+                if mode=='live' and packet.protocol=='T2':
+                    if click and test_button(size).collidepoint(event.pos):
+                        testing=not testing
+                        aim=None
+                        connection.control.release()
+                        continue
+                    if testing and click and math.dist(event.pos,joystick(size)[0])<=18:
+                        aim=(0,0)
+                        continue
+                    if aim is not None and event.type==pg.MOUSEMOTION:
+                        aim=pointer_target(event.pos,size)
+                        continue
                 if event.type==pg.MOUSEMOTION and event.buttons[0]:
                     az-=event.rel[0]*.008
                     el=min(1.5,max(.06,el+event.rel[1]*.007))
@@ -241,12 +312,25 @@ def main():
                 if packet is None:
                     connection.close()
                     connection=None
+                    testing,aim=False,None
                     mode,message='home',name
                     break
-                mode='live' if packet.status=='R' else 'wait'
+                last_packet=time.monotonic()
+                mode='wait' if packet.status in ('E','C') else 'live'
+                if mode=='wait' or packet.protocol!='T2':
+                    testing,aim=False,None
+                    connection.control.release()
                 message=ERRORS.get(packet.status,'')
                 bx,by,guide=packet.bx,packet.by,packet.radius
                 port=name
+        if aim is not None:
+            if (not pg.mouse.get_pressed()[0] or not pg.key.get_focused()
+                    or time.monotonic()-last_packet > .2 or not running):
+                aim=None
+                connection.control.release()
+            else:
+                # The on-screen test uses half of the configured mechanical travel.
+                connection.control.aim(.5*aim[0],.5*aim[1])
         if mode=='home':
             landing(screen,bg,message,focus)
         else:
@@ -258,9 +342,15 @@ def main():
                     bx,by,guide=demo(1.45 if SMOKE else time.monotonic()-start)
                 if scene is None:
                     scene=Scene(*size)
-                scene.draw(screen,bx,by,guide,az,el,zoom)
-                label(screen,'Демо' if mode=='demo' else port,16,TEXT,(size[0]-64,44))
-                pg.draw.circle(screen,(255,179,94) if mode=='demo' else MINT,(size[0]-105,45),5)
+                scene.draw(screen,bx,by,guide,az,el,zoom,testing)
+                if mode=='demo':
+                    label(screen,'Демо',16,TEXT,(size[0]-64,44))
+                    pg.draw.circle(screen,(255,179,94),(size[0]-105,45),5)
+                else:
+                    source={'R':'Джойстик','P':'ПК','W':'Готово','B':'Стенд'}[packet.status]
+                    label(screen,f'{port}  ·  {source}',16,TEXT,(size[0]-118,44))
+                    pg.draw.circle(screen,MINT,(size[0]-211,45),5)
+                    draw_test(screen,packet,testing,aim)
             pg.draw.rect(screen,(27,47,61),back,border_radius=14)
             pg.draw.lines(screen,TEXT,False,[(49,37),(41,45),(49,53)],3)
         pg.display.flip()

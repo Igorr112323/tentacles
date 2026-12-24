@@ -1,10 +1,17 @@
 #include <Arduino.h>
 #include <Wire.h>
 #include "Motion.h"
+#include "Commands.h"
+
+// Set to 0 for a bench without a wired joystick.
+#ifndef TENTACLE_JOYSTICK
+#define TENTACLE_JOYSTICK 1
+#endif
 
 constexpr uint8_t PCA = 0x40;
 constexpr int VRX = 34, VRY = 35;
 arm::Center center;
+arm::Remote remote;
 arm::Vec position = {0,0};
 arm::Pose state = arm::pose(position);
 bool ready = false, centered = false;
@@ -47,9 +54,10 @@ int sampleADC(int pin) {
 
 void report() {
   char data[112];
-  char status = !arm::configOK() ? 'C' : !ready ? 'E' : !centered ? 'W' : 'R';
+  char status = !arm::configOK() ? 'C' : !ready ? 'E' : remote.active ? 'P' :
+                !TENTACLE_JOYSTICK ? 'B' : centered ? 'R' : 'W';
   int n = snprintf(data, sizeof(data),
-    "T1,%c,%.4f,%.4f,%.2f,%.2f,%.2f,%.2f,%.5f,%.5f,%.2f",
+    "T2,%c,%.4f,%.4f,%.2f,%.2f,%.2f,%.2f,%.5f,%.5f,%.2f",
     status, state.stick.x, state.stick.y,
     state.degrees[0], state.degrees[1], state.degrees[2], state.degrees[3],
     state.bend.x, state.bend.y, arm::GUIDE_MM);
@@ -65,7 +73,7 @@ void setup() {
   Serial.begin(115200);
   analogReadResolution(12);
   analogSetAttenuation(ADC_11db);
-  Wire.begin(21,22,100000);
+  Wire.begin(13, 14);
   Wire.setTimeOut(20);
   ready = arm::configOK() && initPCA();
   lastTry = lastStep = lastReport = millis();
@@ -73,6 +81,16 @@ void setup() {
 
 void loop() {
   uint32_t now = millis();
+  // A flood of input must not starve the motion controller.
+  for (int i=0; i<64 && Serial.available()>0; ++i) {
+    int byteIn=Serial.read();
+    if (ready && byteIn>=0) remote.feed(char(byteIn),now);
+  }
+  remote.expire(now);
+  if (remote.active) {
+    centered=false;
+    center=arm::Center();
+  }
   if (!ready && now-lastTry >= 1000 && arm::configOK()) {
     lastTry = now;
     ready = initPCA();
@@ -80,11 +98,18 @@ void loop() {
   if (ready && now-lastStep >= 10) {
     float dt = fminf((now-lastStep)*0.001f, 0.03f);
     lastStep = now;
-    int x = sampleADC(VRX), y = sampleADC(VRY);
-    if (!centered) centered = center.sample(x,y);
-    if (centered) position = arm::advance(position,arm::target(x,y,center.x,center.y),dt);
+    arm::Vec goal = {0,0};
+    if (remote.active) {
+      goal=remote.goal;
+    } else if (TENTACLE_JOYSTICK) {
+      int x=sampleADC(VRX), y=sampleADC(VRY);
+      if (!centered) centered=center.sample(x,y);
+      if (centered) goal=arm::target(x,y,center.x,center.y);
+    }
+    position=arm::advance(position,goal,dt);
     state = arm::pose(position);
     if (!sendPWM(state)) {
+      remote.reset();
       ready = centered = false;
       center = arm::Center();
       lastTry = now;

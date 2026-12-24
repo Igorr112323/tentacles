@@ -16,6 +16,9 @@ int analogRead(int pin){
     return pin==34 ? 4095 : 0;
 }
 struct UART {
+    const char *input="";
+    int available(){return *input!=0;}
+    int read(){return *input ? *input++ : -1;}
     uint32_t last=0;
     void begin(int n){assert(n==115200);}
     int availableForWrite(){return 127;}
