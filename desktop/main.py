@@ -17,6 +17,7 @@ from link import Receiver
 
 HERE = Path(__file__).resolve().parent
 DARK = (10, 18, 29)
+CAPTION = (11, 25, 34)  # #0B1922
 MINT = (86, 237, 209)
 TEXT = (229, 241, 248)
 ERRORS = {'W': 'Отпустите джойстик', 'E': 'Нет ответа PCA9685 · Проверьте 0x40 и питание',
@@ -24,6 +25,35 @@ ERRORS = {'W': 'Отпустите джойстик', 'E': 'Нет ответа 
 render = ct.CDLL(str(HERE / 'arm.dll')).render
 render.argtypes = [ct.c_void_p]*2 + [ct.c_int]*3 + [ct.c_float]*8
 render.restype = None
+
+
+def style_title_bar():
+    """Keep Windows hit testing, Snap and the native caption controls."""
+    if sys.platform != 'win32' or pg.display.get_driver() != 'windows':
+        return
+    hwnd = pg.display.get_wm_info().get('window')
+    if not hwnd:
+        return
+    try:
+        set_attr = ct.windll.dwmapi.DwmSetWindowAttribute
+    except (OSError, AttributeError):
+        return
+    set_attr.argtypes = [ct.c_void_p, ct.c_uint32, ct.c_void_p, ct.c_uint32]
+    set_attr.restype = ct.c_long
+
+    def apply(attribute, value):
+        data = ct.c_uint32(value)
+        return set_attr(hwnd, attribute, ct.byref(data), ct.sizeof(data))
+
+    # Immersive dark mode. Older Windows 10 builds used attribute 19.
+    if apply(20, 1) < 0 and sys.getwindowsversion().build < 18985:
+        apply(19, 1)
+    if sys.getwindowsversion().build >= 22000:
+        # COLORREF stores RGB bytes in little-endian order.
+        frame = int.from_bytes(bytes(CAPTION), 'little')
+        apply(34, frame)  # DWMWA_BORDER_COLOR
+        apply(35, frame)  # DWMWA_CAPTION_COLOR
+        apply(36, int.from_bytes(bytes(TEXT), 'little'))  # DWMWA_TEXT_COLOR
 
 
 @lru_cache(None)
@@ -127,9 +157,16 @@ def main():
     pg.font.init()
     pg.display.set_caption('Tentacles')
     pg.display.set_icon(pg.image.load(str(HERE/'icon.png')))
+    native = pg.display.get_driver() == 'windows'
     screen = pg.display.set_mode((960,760) if SMOKE else
         tuple(min(a,int(b*.84)) for a,b in zip((1080,820),pg.display.get_desktop_sizes()[0])),
-        pg.RESIZABLE)
+        pg.RESIZABLE | (pg.HIDDEN if native else 0))
+    if native:
+        # Style the hidden window before the first visible frame.
+        style_title_bar()
+        screen.fill(DARK)
+        pg.display.flip()
+        pg.Window.from_display_module().show()
     clock=pg.time.Clock()
     mode='home'
     connection=scene=None
@@ -154,12 +191,15 @@ def main():
             size=screen.get_size()
             if min(size)<360:
                 screen=pg.display.set_mode(tuple(max(360,x) for x in size),pg.RESIZABLE)
+                style_title_bar()
                 size=screen.get_size()
             bg=backdrop(*size)
             scene=None
         for event in pg.event.get():
             if event.type==pg.QUIT:
                 running=False
+            if event.type in (pg.WINDOWFOCUSGAINED, pg.WINDOWRESTORED):
+                style_title_bar()
             home=mode=='home'
             click=event.type==pg.MOUSEBUTTONDOWN and event.button==1
             key=event.key if event.type==pg.KEYDOWN else None
