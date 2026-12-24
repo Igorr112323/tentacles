@@ -1,0 +1,14 @@
+.pio/
+__pycache__/
+*.pyc
+*.exe
+.venv/
+build/
+dist/
+*.spec
+*.dll
+*.lib
+*.pdb
+frames.txt
+/demo.png
+/home.png

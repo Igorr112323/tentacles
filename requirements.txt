@@ -1,0 +1,5 @@
+pygame-ce==2.5.9
+pyserial==3.5
+pyinstaller==6.22.3
+ziglang==0.13.0
+pillow==13.0.0
